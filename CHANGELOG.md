@@ -1,5 +1,13 @@
 # Changelog
 
+## [3.1.1](https://github.com/brazaoo4/ticketera/compare/v3.1.0...v3.1.1) (2026-12-02)
+
+
+### Documentation
+
+* showcase Ticketera on mobile ([72bae7f](https://github.com/brazaoo4/ticketera/commit/72bae7fc1592c8aa8eaac8b7b1041df6caa6934f))
+* showcase Ticketera on mobile ([3837045](https://github.com/brazaoo4/ticketera/commit/38370459af700ef945c54632e0a4a5c1ee69a12d))
+
 ## [3.1.0](https://github.com/brazaoo4/ticketera/compare/v3.0.0...v3.1.0) (2026-11-26)
 
 
