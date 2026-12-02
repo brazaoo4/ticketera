@@ -22,6 +22,10 @@
 
 ---
 
+[![Ticketera on mobile: receipt history, olive oil unit-price tracking, and grocery spending insights](docs/assets/ticketera-mobile-preview.webp)](docs/assets/ticketera-mobile-preview.webp)
+
+---
+
 ## 💡 Why Ticketera?
 
 | Challenge | Manual Spreadsheets | Generic Expense Apps | 🧾 Ticketera |
