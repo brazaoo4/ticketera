@@ -1,7 +1,7 @@
 import { createInitialAdmin } from "@/lib/initial-admin";
 import { resolveSessionIdentity } from "@/lib/auth-identity";
 import { getAuthSecret } from "@/lib/auth-secret";
-import NextAuth from "next-auth";
+import NextAuth, { type NextAuthConfig } from "next-auth";
 import Credentials from "next-auth/providers/credentials";
 import bcrypt from "bcryptjs";
 import { prisma } from "@/lib/db";
@@ -19,9 +19,8 @@ export interface AuthenticatedUser {
   enabled: boolean;
 }
 
-export const { handlers, auth, signIn, signOut } = NextAuth({
+const authOptions: NextAuthConfig = {
   ...authConfig,
-  secret: getAuthSecret(),
   callbacks: {
     ...authConfig.callbacks,
     async session({ session, token }) {
@@ -108,7 +107,13 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
       },
     }),
   ],
-});
+};
+
+// Next.js loads route modules during builds. Validate the runtime secret when Auth.js needs it.
+export const { handlers, auth, signIn, signOut } = NextAuth(() => ({
+  ...authOptions,
+  secret: getAuthSecret(),
+}));
 
 /**
  * Validates the current session AND verifies against PostgreSQL that the user still exists and is enabled.
