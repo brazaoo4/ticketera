@@ -2,7 +2,7 @@ import { auth } from "@/lib/auth";
 import { NextResponse, type NextFetchEvent, type NextRequest } from "next/server";
 
 
-const authorizeProxy = auth((req) => {
+const authorizeProxy = auth((req, _event: NextFetchEvent) => {
   const isLoggedIn = !!req.auth?.user?.id;
   const { nextUrl } = req;
   const pathname = nextUrl.pathname;
