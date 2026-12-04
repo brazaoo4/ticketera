@@ -12,6 +12,7 @@ import {
 } from "@/lib/receipts/preprocess";
 import { loadSystemSettings } from "@/lib/startup";
 import { createZipBuffer, extractZipBuffer } from "./zip";
+import { stageRestoreArtifacts } from "./artifacts";
 
 export const BACKUP_FORMAT_VERSION = "3.0";
 const APP_VERSION = "2.5.0";
@@ -871,8 +872,12 @@ export async function executeBackupRestore(params: {
   let restoredAliases = 0;
   let restoredBudgets = 0;
 
+  const staged = await stageRestoreArtifacts(UPLOAD_DIR, artifacts);
+  let restoredArtifacts = 0;
   await prisma.$transaction(
     async (tx) => {
+      // Serialize restores before resolving IDs and publishing artifacts.
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(742631900)`;
       if (mode === "replace") {
         await tx.receiptItem.deleteMany({});
         await tx.receipt.deleteMany({});
@@ -1057,15 +1062,9 @@ export async function executeBackupRestore(params: {
 
       // 5. Resolve Receipts & ReceiptItems
       const existingReceipts = await tx.receipt.findMany({
-        select: { id: true, fileHash: true, externalTicketId: true },
+        select: { id: true, fileHash: true, externalTicketId: true, sourceFile: true },
       });
       const existingReceiptIds = new Set(existingReceipts.map((r) => r.id));
-      const existingHashes = new Set(existingReceipts.map((r) => r.fileHash));
-      const existingExternalIds = new Set(
-        existingReceipts
-          .map((r) => r.externalTicketId)
-          .filter((id): id is string => Boolean(id))
-      );
 
       const itemsByReceiptId = new Map<
         string,
@@ -1078,12 +1077,20 @@ export async function executeBackupRestore(params: {
       }
 
       for (const r of database.receipts) {
-        const isDuplicate =
-          existingHashes.has(r.fileHash) ||
-          (r.externalTicketId && existingExternalIds.has(r.externalTicketId));
-        if (isDuplicate) {
+        const duplicate = existingReceipts.find((existing) =>
+          existing.fileHash === r.fileHash ||
+          (r.externalTicketId && existing.externalTicketId === r.externalTicketId)
+        );
+        if (duplicate) {
           skippedReceipts++;
-          skipArtifactIds.add(r.id);
+          // Repair absent companion files even when receipt IDs differ.
+          for (const ext of ["webp", "pdf", "json"]) {
+            artifactRenameMap.set(`${r.id}.${ext}`, `${duplicate.id}.${ext}`);
+          }
+          if (SAFE_ARTIFACT_FILENAME_RE.test(duplicate.sourceFile)) {
+            const ext = path.extname(duplicate.sourceFile);
+            artifactRenameMap.set(`${r.id}${ext}`, duplicate.sourceFile);
+          }
           continue;
         }
 
@@ -1091,6 +1098,7 @@ export async function executeBackupRestore(params: {
         const mappedStoreId = storeIdMap.get(r.storeId);
         if (!mappedStoreId) {
           skippedReceipts++;
+          skipArtifactIds.add(r.id);
           continue;
         }
 
@@ -1132,8 +1140,12 @@ export async function executeBackupRestore(params: {
         });
 
         existingReceiptIds.add(targetReceiptId);
-        existingHashes.add(r.fileHash);
-        if (r.externalTicketId) existingExternalIds.add(r.externalTicketId);
+        existingReceipts.push({
+          id: targetReceiptId,
+          fileHash: r.fileHash,
+          externalTicketId: r.externalTicketId ?? null,
+          sourceFile: targetSourceFile,
+        });
 
         const rItems = itemsByReceiptId.get(r.id) || [];
         if (rItems.length > 0) {
@@ -1210,46 +1222,21 @@ export async function executeBackupRestore(params: {
           }
         }
       }
+      restoredArtifacts = await staged.publish(artifactRenameMap, skipArtifactIds, mode === "replace");
     },
     { timeout: 60000 }
+  ).catch(async (error) => {
+    // Includes failures publishing files and failures committing the database.
+    // Keep staging backups if rollback itself fails so recovery remains possible.
+    await staged.rollback();
+    await staged.cleanup();
+    throw error;
+  });
+
+  await staged.cleanup().catch((error) =>
+    console.warn("[Restore] Could not remove staging files:", error)
   );
-
-  // Sync in-memory settings (e.g. PUBLIC_CATALOG)
   await loadSystemSettings().catch(() => null);
-
-  // Write validated receipt artifacts to UPLOAD_DIR atomically
-  if (!fs.existsSync(UPLOAD_DIR)) {
-    fs.mkdirSync(UPLOAD_DIR, { recursive: true });
-  }
-
-  let restoredArtifacts = 0;
-  for (const [origFname, data] of artifacts.entries()) {
-    const dotIdx = origFname.lastIndexOf(".");
-    const baseId = dotIdx > 0 ? origFname.slice(0, dotIdx) : origFname;
-
-    if (mode === "merge" && skipArtifactIds.has(baseId)) {
-      continue;
-    }
-
-    const targetFname = artifactRenameMap.get(origFname) || origFname;
-    if (!SAFE_ARTIFACT_FILENAME_RE.test(targetFname)) continue;
-
-    let destPath: string;
-    try {
-      destPath = getReceiptFilePath(targetFname);
-    } catch {
-      continue;
-    }
-
-    if (mode === "merge" && fs.existsSync(destPath)) {
-      continue;
-    }
-
-    const tmpPath = `${destPath}.tmp-${crypto.randomUUID().slice(0, 8)}`;
-    await fs.promises.writeFile(tmpPath, data);
-    await fs.promises.rename(tmpPath, destPath);
-    restoredArtifacts++;
-  }
 
   return {
     mode,

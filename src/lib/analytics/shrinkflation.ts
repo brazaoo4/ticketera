@@ -1,3 +1,4 @@
+import { isCheckoutWeight } from "@/lib/receipts/measure";
 import { prisma } from "@/lib/db";
 import {
   ShrinkflationIncident,
@@ -72,8 +73,7 @@ export async function getShrinkflationIncidents(
 
   function isItemVariableWeight(
     item: (typeof items)[number],
-    baseUnit: "KG" | "L" | "UNIT",
-    singlePackMeasure: number
+    baseUnit: "KG" | "L" | "UNIT"
   ): boolean {
     const storeId = item.receipt.storeId;
     const rawUpper = item.rawName.trim().toUpperCase();
@@ -81,20 +81,15 @@ export async function getShrinkflationIncidents(
       (a) => a.storeId === storeId && a.rawAlias.trim().toUpperCase() === rawUpper
     );
 
-    if (matchedAlias) {
-      return matchedAlias.isVariableWeight;
-    }
-
-    // Heuristic fallback for produce/deli weighed at checkout
-    if (baseUnit === "KG") {
-      const q = Number(item.quantity) || 1;
-      if (q === 1) {
-        const remainder = Math.abs(singlePackMeasure * 20 - Math.round(singlePackMeasure * 20));
-        if (remainder > 0.05) return true;
-      }
-    }
-
-    return false;
+    return isCheckoutWeight({
+      baseUnit,
+      isVariableWeight: matchedAlias?.isVariableWeight,
+      rawName: item.rawName,
+      quantity: Number(item.quantity),
+      unitPrice: Number(item.unitPrice),
+      totalPrice: Number(item.totalPrice),
+      unitMeasure: Number(item.unitMeasure),
+    });
   }
 
   // Group items by `${productId}__${storeId}`
@@ -124,8 +119,8 @@ export async function getShrinkflationIncidents(
 
       // Guardrail 1: Skip if either item is variable checkout weight (produce, meat counter)
       if (
-        isItemVariableWeight(prev, baseUnit, prevPackSize) ||
-        isItemVariableWeight(curr, baseUnit, currPackSize)
+        isItemVariableWeight(prev, baseUnit) ||
+        isItemVariableWeight(curr, baseUnit)
       ) {
         continue;
       }

@@ -8,7 +8,7 @@ import {
   preprocessReceipt,
   stitchAndPreprocessImages,
 } from "@/lib/receipts/preprocess";
-import { enqueueReceiptParse } from "@/lib/queue/receipt-queue";
+import { prepareAndEnqueueReceipt } from "@/lib/receipts/ingest";
 
 export const dynamic = "force-dynamic";
 
@@ -150,11 +150,11 @@ export async function POST(req: NextRequest) {
 
       const existing = await prisma.receipt.findUnique({
         where: { fileHash },
-        select: { id: true, status: true, totalAmount: true },
+        select: { id: true, status: true, sourceFile: true, createdAt: true },
       });
 
       if (existing) {
-        if (existing.status === "FAILED") {
+        if (existing.status === "FAILED" || (existing.sourceFile === "temp" && existing.createdAt.getTime() < Date.now() - 15 * 60 * 1000)) {
           console.log(`[UploadRoute] Purging previous FAILED stitched receipt ${existing.id} for clean retry.`);
           await prisma.receipt.delete({ where: { id: existing.id } }).catch(() => null);
         } else {
@@ -187,16 +187,9 @@ export async function POST(req: NextRequest) {
         },
       });
 
-      // Stitch and enhance images into single receipt
-      const preprocessed = await stitchAndPreprocessImages(buffers, receipt.id);
-
-      await prisma.receipt.update({
-        where: { id: receipt.id },
-        data: { sourceFile: preprocessed.sourceFile },
-      });
-
-      // Enqueue job into BullMQ queue
-      await enqueueReceiptParse(receipt.id);
+      await prepareAndEnqueueReceipt(receipt.id, () =>
+        stitchAndPreprocessImages(buffers, receipt.id)
+      );
 
       return NextResponse.json(
         {
@@ -258,11 +251,11 @@ export async function POST(req: NextRequest) {
         const fileHash = computeFileHash(fileBuffer);
         const existing = await prisma.receipt.findUnique({
           where: { fileHash },
-          select: { id: true, status: true },
+          select: { id: true, status: true, sourceFile: true, createdAt: true },
         });
 
         if (existing) {
-          if (existing.status === "FAILED") {
+          if (existing.status === "FAILED" || (existing.sourceFile === "temp" && existing.createdAt.getTime() < Date.now() - 15 * 60 * 1000)) {
             console.log(`[UploadRoute] Purging previous FAILED receipt ${existing.id} so user can retry.`);
             await prisma.receipt.delete({ where: { id: existing.id } }).catch(() => null);
           } else {
@@ -287,18 +280,9 @@ export async function POST(req: NextRequest) {
           },
         });
 
-        const preprocessed = await preprocessReceipt(
-          receipt.id,
-          fileBuffer,
-          mimeType
+        await prepareAndEnqueueReceipt(receipt.id, () =>
+          preprocessReceipt(receipt.id, fileBuffer, mimeType)
         );
-
-        await prisma.receipt.update({
-          where: { id: receipt.id },
-          data: { sourceFile: preprocessed.sourceFile },
-        });
-
-        await enqueueReceiptParse(receipt.id);
 
         results.push({
           receiptId: receipt.id,

@@ -454,7 +454,11 @@ export async function processReceiptJob(
 
       // Strict BaseUnit lock: Always force item.baseUnit = matchedProduct.baseUnit when linked
       const effectiveBaseUnit = (matchedProduct?.baseUnit as "KG" | "L" | "UNIT") || inferred.baseUnit;
-      let unitMeasure = inferred.unitMeasure;
+      // Inference returns a per-pack measure, except checkout weights derived from €/kg.
+      const isCheckoutWeight = item.unit_price > item.total_price && inferred.baseUnit === "KG";
+      let unitMeasure = isCheckoutWeight
+        ? inferred.unitMeasure
+        : Number(((Number(item.quantity) || 1) * inferred.unitMeasure).toFixed(3));
       let pricePerBase = inferred.pricePerBaseUnit;
 
       // Automatic Pack-Size Application: If ProductAlias remembers SKU format, apply it directly

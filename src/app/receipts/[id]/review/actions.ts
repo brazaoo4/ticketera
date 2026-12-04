@@ -286,12 +286,7 @@ export async function confirmReceiptAction(input: ConfirmReceiptInput) {
             if (cleanRawAlias && resolvedProductId) {
               const qty = Math.max(Number(item.quantity) || 1, 1);
               const measurePerOne = Number((Number(item.unitMeasure || 1) / qty).toFixed(3));
-              const isVariable =
-                item.isVariableWeight === true ||
-                (resolvedBaseUnit === "KG" &&
-                  Number(item.quantity) === 1 &&
-                  measurePerOne > 0 &&
-                  Math.abs(measurePerOne * 20 - Math.round(measurePerOne * 20)) > 0.005);
+              const isVariable = item.isVariableWeight === true;
 
               await tx.productAlias.upsert({
                 where: {
