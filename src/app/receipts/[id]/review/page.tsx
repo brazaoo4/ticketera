@@ -39,7 +39,7 @@ export default async function ReceiptReviewPage({
               { matchConfidence: "asc" },
               { rawName: "asc" },
             ],
-            include: { product: true },
+            include: { product: { include: { aliases: true } } },
           },
         },
       }),
@@ -88,7 +88,7 @@ export default async function ReceiptReviewPage({
               rawAlias: cleanRaw,
             },
           },
-          include: { product: true },
+          include: { product: { include: { aliases: true } } },
         });
 
         if (alias) {
@@ -194,6 +194,10 @@ export default async function ReceiptReviewPage({
       baseUnit: (item.baseUnit as "KG" | "L" | "UNIT") || "UNIT",
       unitMeasure: Number(item.unitMeasure) || 1,
       pricePerBaseUnit: Number(item.pricePerBaseUnit) || 0,
+      isVariableWeight: item.product?.aliases.find((alias) =>
+        alias.storeId === receipt.storeId &&
+        alias.rawAlias === item.rawName.trim().toUpperCase()
+      )?.isVariableWeight,
       isDiscount: !!item.isDiscount,
       excluded: !!item.excluded,
       confirmed: !!item.confirmed,

@@ -424,72 +424,8 @@ export async function cleanupSyntheticSeedDataAndDuplicates() {
       console.log(`⚡ [Startup] Purged ${deletedSeedReceipts.count} synthetic seed receipts.`);
     }
 
-    // 2. Deduplicate duplicate products (e.g. "Huevos Camperos" and "Huevos Camperos (Docena)")
-    const products = await prisma.product.findMany({
-      include: {
-        receiptItems: true,
-        aliases: true,
-      },
-    });
-
-    const groups = new Map<string, typeof products>();
-    for (const p of products) {
-      // Normalize slug: strip -1l, -1kg, -500g, -docena, -12ud, etc.
-      const normSlug = p.slug
-        .replace(/-(1l|1kg|500g|250g|docena|12ud|6ud|pack-4|clase-m|clase-l|clase-m-12ud|igp)$/i, "")
-        .replace(/--+/g, "-");
-      const existing = groups.get(normSlug) || [];
-      existing.push(p);
-      groups.set(normSlug, existing);
-    }
-
-    for (const [, prods] of groups.entries()) {
-      if (prods.length <= 1) continue;
-
-      // Pick primary product: prefer the one with the cleaner slug or more receiptItems
-      prods.sort((a, b) => {
-        if (b.receiptItems.length !== a.receiptItems.length) {
-          return b.receiptItems.length - a.receiptItems.length;
-        }
-        return a.slug.length - b.slug.length;
-      });
-
-      const primary = prods[0];
-      const duplicates = prods.slice(1);
-
-      for (const dup of duplicates) {
-        console.log(`⚡ [Startup] Merging duplicate product "${dup.displayName}" (${dup.slug}) into "${primary.displayName}" (${primary.slug})`);
-
-        // Reassign receipt items to primary
-        await prisma.receiptItem.updateMany({
-          where: { productId: dup.id },
-          data: { productId: primary.id },
-        });
-
-        // Reassign all aliases to primary (unique index is on (storeId, rawAlias), so no conflict with primary's own aliases)
-        await prisma.productAlias.updateMany({
-          where: { productId: dup.id },
-          data: { productId: primary.id },
-        });
-
-        // Delete duplicate product
-        await prisma.product.delete({
-          where: { id: dup.id },
-        }).catch(() => null);
-      }
-    }
-
-    // 3. Prune orphaned products with 0 receipt items
-    const pruned = await prisma.product.deleteMany({
-      where: {
-        receiptItems: { none: {} },
-      },
-    });
-    if (pruned.count > 0) {
-      console.log(`⚡ [Startup] Pruned ${pruned.count} orphaned products with 0 receipt items.`);
-    }
   } catch (err) {
-    console.warn("⚠️ [Startup] Notice during seed & duplicate cleanup:", err);
+    console.warn("⚠️ [Startup] Notice during synthetic seed cleanup:", err);
   }
 }
 
@@ -544,10 +480,44 @@ export async function loadSystemSettings() {
   }
 }
 
+/**
+ * Older OCR rows stored per-pack measure alongside a normalized price.
+ * Repair only rows whose price proves that quantity was omitted from measure.
+ * The predicate becomes false after repair, so restarting is idempotent.
+ */
+export async function repairLegacyReceiptMeasures() {
+  await prisma.$executeRaw`
+    WITH repaired AS (
+    UPDATE "ReceiptItem"
+    SET "unitMeasure" = "unitMeasure" * "quantity"
+    WHERE "quantity" > 1 AND "unitMeasure" > 0
+      AND "totalPrice" > 0 AND "pricePerBaseUnit" > 0
+      AND ABS("totalPrice" / NULLIF("unitMeasure" * "quantity", 0) - "pricePerBaseUnit") <= 0.011
+      AND ABS("totalPrice" / NULLIF("unitMeasure", 0) - "pricePerBaseUnit") > 0.011
+    RETURNING *
+    ), packs AS (
+      SELECT DISTINCT ON (r."storeId", UPPER(TRIM(i."rawName")))
+        r."storeId", UPPER(TRIM(i."rawName")) AS alias,
+        i."unitMeasure" / i."quantity" AS measure,
+        i."unitMeasure" / (i."quantity" * i."quantity") AS "oldMeasure"
+      FROM repaired i JOIN "Receipt" r ON r.id = i."receiptId"
+      WHERE i.confirmed AND NOT i.excluded
+      ORDER BY r."storeId", UPPER(TRIM(i."rawName")), r."purchaseDate" DESC, i.id
+    )
+    UPDATE "ProductAlias" a
+    SET "unitMeasurePerPack" = p.measure
+    FROM packs p
+    WHERE a."storeId" = p."storeId" AND a."rawAlias" = p.alias
+      AND NOT a."isVariableWeight"
+      AND ABS(a."unitMeasurePerPack" - p."oldMeasure") < 0.001
+  `;
+}
+
 export async function runStartupSeed() {
   try {
     console.log("⚡ [Startup] Checking initial database state (schema & stores)...");
     await ensureDatabaseSchema();
+    await repairLegacyReceiptMeasures();
     await loadSystemSettings();
     await seedSupermarkets();
     await migrateCategoriesToEnglish();
