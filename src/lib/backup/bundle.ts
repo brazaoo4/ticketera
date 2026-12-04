@@ -430,7 +430,10 @@ export function parseAndVerifyBackupPayload(
       }
     }
 
+    const receiptIds = new Set<string>();
     for (const receipt of database.receipts) {
+      if (receiptIds.has(receipt.id)) throw new Error("Duplicate receipt ID in backup.");
+      receiptIds.add(receipt.id);
       if (receipt.sourceFile !== "temp" && (!artifacts.has(receipt.sourceFile) || !receipt.sourceFile.startsWith(`${receipt.id}.`))) {
         throw new Error("Receipt source artifact must be included and bound to its receipt.");
       }
@@ -893,7 +896,6 @@ export async function executeBackupRestore(params: {
   const parsed = parseAndVerifyBackupPayload(buffer, filename);
   const { database, artifacts, warnings } = parsed;
   const artifactRenameMap = new Map<string, string>();
-  const skipArtifactIds = new Set<string>();
 
   let restoredReceipts = 0;
   let skippedReceipts = 0;
@@ -1091,9 +1093,8 @@ export async function executeBackupRestore(params: {
 
       // 5. Resolve Receipts & ReceiptItems
       const existingReceipts = await tx.receipt.findMany({
-        select: { id: true, fileHash: true, externalTicketId: true, sourceFile: true },
+        select: { id: true, userId: true, fileHash: true, externalTicketId: true },
       });
-      const existingReceiptIds = new Set(existingReceipts.map((r) => r.id));
 
       const itemsByReceiptId = new Map<
         string,
@@ -1106,28 +1107,25 @@ export async function executeBackupRestore(params: {
       }
 
       for (const r of database.receipts) {
+        const mappedUserId = userIdMap.get(r.userId) || adminUser.id;
         const duplicate = existingReceipts.find((existing) =>
           existing.fileHash === r.fileHash ||
           (r.externalTicketId && existing.externalTicketId === r.externalTicketId)
         );
         if (duplicate) {
           skippedReceipts++;
-          // Repair absent companion files even when receipt IDs differ.
-          for (const ext of ["webp", "pdf", "json"]) {
-            artifactRenameMap.set(`${r.id}.${ext}`, `${duplicate.id}.${ext}`);
-          }
-          if (SAFE_ARTIFACT_FILENAME_RE.test(duplicate.sourceFile)) {
-            const ext = path.extname(duplicate.sourceFile);
-            artifactRenameMap.set(`${r.id}${ext}`, duplicate.sourceFile);
+          // A duplicate may repair files only within the mapped owner's receipt namespace.
+          if (mode === "merge" && duplicate.userId === mappedUserId) {
+            for (const ext of ["webp", "pdf", "json"]) {
+              artifactRenameMap.set(`${r.id}.${ext}`, `${duplicate.id}.${ext}`);
+            }
           }
           continue;
         }
 
-        const mappedUserId = userIdMap.get(r.userId) || adminUser.id;
         const mappedStoreId = storeIdMap.get(r.storeId);
         if (!mappedStoreId) {
           skippedReceipts++;
-          skipArtifactIds.add(r.id);
           continue;
         }
 
@@ -1167,12 +1165,11 @@ export async function executeBackupRestore(params: {
           },
         });
 
-        existingReceiptIds.add(targetReceiptId);
         existingReceipts.push({
           id: targetReceiptId,
+          userId: mappedUserId,
           fileHash: r.fileHash,
           externalTicketId: r.externalTicketId ?? null,
-          sourceFile: targetSourceFile,
         });
 
         const rItems = itemsByReceiptId.get(r.id) || [];
@@ -1250,7 +1247,7 @@ export async function executeBackupRestore(params: {
           }
         }
       }
-      restoredArtifacts = await staged.publish(artifactRenameMap, skipArtifactIds, mode === "replace");
+      restoredArtifacts = await staged.publish(artifactRenameMap, mode === "replace");
     },
     { timeout: 60000 }
   ).catch(async (error) => {

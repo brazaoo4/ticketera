@@ -9,7 +9,7 @@ import {
   preprocessReceipt,
   stitchAndPreprocessImages,
 } from "@/lib/receipts/preprocess";
-import { prepareAndEnqueueReceipt } from "@/lib/receipts/ingest";
+import { findUploadDuplicate, prepareAndEnqueueReceipt } from "@/lib/receipts/ingest";
 
 export const dynamic = "force-dynamic";
 
@@ -41,7 +41,6 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  let activeReceiptId: string | null = null;
   try {
     const formData = await readUploadForm(req);
     // Gather all uploaded files (from "files" or "file")
@@ -150,34 +149,23 @@ export async function POST(req: NextRequest) {
       const combinedBuffer = Buffer.concat(buffers);
       const fileHash = computeFileHash(combinedBuffer);
 
-      const existing = await prisma.receipt.findUnique({
-        where: { fileHash },
-        select: { id: true, status: true, sourceFile: true, createdAt: true },
-      });
+      const existing = await findUploadDuplicate(fileHash, user.id);
 
-      if (existing && existing.userId !== user.id) {
-        throw new Error("This file cannot be imported. Contact an administrator.");
-      }
       if (existing) {
-        if (existing.status === "FAILED" || (existing.sourceFile === "temp" && existing.createdAt.getTime() < Date.now() - 15 * 60 * 1000)) {
-          console.log(`[UploadRoute] Purging previous FAILED stitched receipt ${existing.id} for clean retry.`);
-          await prisma.receipt.delete({ where: { id: existing.id, userId: user.id, status: "FAILED" } }).catch(() => null);
-        } else {
-          return NextResponse.json({
-            duplicate: true,
-            receiptId: existing.id,
-            status: existing.status,
-            message: "Stitched receipt has already been uploaded previously (SHA-256 duplicate match).",
-            receipts: [
-              {
-                receiptId: existing.id,
-                fileName: `Long Receipt (${files.length} photos)`,
-                status: existing.status,
-                duplicate: true,
-              },
-            ],
-          });
-        }
+        return NextResponse.json({
+          duplicate: true,
+          receiptId: existing.id,
+          status: existing.status,
+          message: "Stitched receipt has already been uploaded previously (SHA-256 duplicate match).",
+          receipts: [
+            {
+              receiptId: existing.id,
+              fileName: `Long Receipt (${files.length} photos)`,
+              status: existing.status,
+              duplicate: true,
+            },
+          ],
+        });
       }
 
       // Create preliminary Receipt record
@@ -254,27 +242,16 @@ export async function POST(req: NextRequest) {
         }
 
         const fileHash = computeFileHash(fileBuffer);
-        const existing = await prisma.receipt.findUnique({
-          where: { fileHash },
-          select: { id: true, status: true, sourceFile: true, createdAt: true },
-        });
+        const existing = await findUploadDuplicate(fileHash, user.id);
 
-        if (existing && existing.userId !== user.id) {
-          throw new Error("This file cannot be imported. Contact an administrator.");
-        }
         if (existing) {
-          if (existing.status === "FAILED" || (existing.sourceFile === "temp" && existing.createdAt.getTime() < Date.now() - 15 * 60 * 1000)) {
-            console.log(`[UploadRoute] Purging previous FAILED receipt ${existing.id} so user can retry.`);
-            await prisma.receipt.delete({ where: { id: existing.id, userId: user.id, status: "FAILED" } }).catch(() => null);
-          } else {
-            results.push({
-              receiptId: existing.id,
-              fileName: file.name,
-              status: existing.status,
-              duplicate: true,
-            });
-            continue;
-          }
+          results.push({
+            receiptId: existing.id,
+            fileName: file.name,
+            status: existing.status,
+            duplicate: true,
+          });
+          continue;
         }
 
         const receipt = await prisma.receipt.create({
@@ -299,10 +276,6 @@ export async function POST(req: NextRequest) {
           duplicate: false,
         });
       } catch (itemErr) {
-        if (activeReceiptId) {
-          await prisma.receipt.updateMany({ where: { id: activeReceiptId, userId: user.id, status: "PENDING" }, data: { status: "FAILED", errorMessage: "Upload preprocessing or enqueue failed." } });
-          activeReceiptId = null;
-        }
         console.error("[UploadRoute] Error processing file:", file.name, itemErr);
         results.push({
           receiptId: "",
@@ -327,9 +300,6 @@ export async function POST(req: NextRequest) {
       { status: 201 }
     );
   } catch (error) {
-    if (activeReceiptId) {
-      await prisma.receipt.updateMany({ where: { id: activeReceiptId, userId: user.id, status: "PENDING" }, data: { status: "FAILED", errorMessage: "Upload preprocessing or enqueue failed." } });
-    }
     if (error instanceof UploadLimitError) return NextResponse.json({ error: error.message }, { status: 413 });
     console.error("[UploadRoute] Upload error:", error);
     return NextResponse.json(

@@ -73,6 +73,7 @@ test("restore never installs backup passwords, administrator roles, or enabled a
     },
   };
   const tx = {
+    $executeRaw: async () => 0,
     user: {
       ...emptyTable,
       async create({

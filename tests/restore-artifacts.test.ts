@@ -22,11 +22,27 @@ test("partial publication rolls back replacements and keeps existing files", asy
     if (String(source).endsWith("/r2.webp")) throw new Error("disk failure");
     return rename(source, destination);
   });
-  await assert.rejects(staged.publish(new Map(), new Set(), true), /disk failure/);
+  const mappings = new Map([["r1.webp", "r1.webp"], ["r2.webp", "r2.webp"]]);
+  await assert.rejects(staged.publish(mappings, true), /disk failure/);
   await staged.rollback();
   await staged.cleanup();
   assert.equal(await fs.readFile(path.join(dir, "r1.webp"), "utf8"), "original");
   await assert.rejects(fs.stat(path.join(dir, "r2.webp")), { code: "ENOENT" });
+});
+
+test("replace preserves existing files when an archive artifact has no receipt mapping", async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "ticketera-unmapped-"));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const existing = path.join(dir, "r1.webp");
+  await fs.writeFile(existing, "original");
+  const staged = await stageRestoreArtifacts(dir, new Map([
+    ["r1.webp", Buffer.from("unmapped")],
+    ["r2.webp", Buffer.from("mapped")],
+  ]));
+  t.after(() => staged.cleanup());
+  assert.equal(await staged.publish(new Map([["r2.webp", "new-receipt.webp"]]), true), 1);
+  assert.equal(await fs.readFile(existing, "utf8"), "original");
+  assert.equal(await fs.readFile(path.join(dir, "new-receipt.webp"), "utf8"), "mapped");
 });
 
 test("staging failure leaves destination files untouched and removes temporary files", async (t) => {
@@ -69,6 +85,7 @@ test("restore rolls files back on commit failure and merge retry repairs duplica
     { name: "uploads/" + sourceId + ".webp", data: webp },
   ]);
   let failCommit = true;
+  let duplicateOwner = "u2";
   const originalTransaction = prisma.$transaction;
   const originalSetting = prisma.systemSetting.findUnique;
   t.after(() => {
@@ -85,7 +102,7 @@ test("restore rolls files back on commit failure and merge retry repairs duplica
       productAlias: { findMany: async () => [] },
       monthlyBudget: { findMany: async () => [] },
       receipt: { findMany: async () => [{
-        id: targetId, sourceFile: targetId + ".webp", fileHash: "same-hash", externalTicketId: null,
+        id: targetId, userId: duplicateOwner, fileHash: "same-hash", externalTicketId: null,
       }] },
     });
     if (failCommit) throw new Error("commit failed");
@@ -94,6 +111,14 @@ test("restore rolls files back on commit failure and merge retry repairs duplica
     buffer, filename: "backup.zip", mode: "merge" as const,
     adminUser: { id: "u1", username: "admin", role: "ADMIN" as const, enabled: true },
   };
+  failCommit = false;
+  const foreignDuplicate = await executeBackupRestore(params);
+  assert.equal(foreignDuplicate.skippedReceipts, 1);
+  assert.equal(foreignDuplicate.restoredArtifacts, 0);
+  await assert.rejects(fs.stat(target), { code: "ENOENT" });
+
+  duplicateOwner = "u1";
+  failCommit = true;
   await assert.rejects(executeBackupRestore(params), /commit failed/);
   await assert.rejects(fs.stat(target), { code: "ENOENT" });
   failCommit = false;
@@ -112,7 +137,7 @@ test("restore rejects artifact paths escaping the upload directory", async (t) =
     ["../escape.webp", Buffer.from("data")],
   ])), /Unsafe restore/);
   const staged = await stageRestoreArtifacts(dir, new Map([["r1.webp", Buffer.from("data")]]));
-  await assert.rejects(staged.publish(new Map([["r1.webp", "../escape.webp"]]), new Set(), false), /Unsafe restore/);
+  await assert.rejects(staged.publish(new Map([["r1.webp", "../escape.webp"]]), false), /Unsafe restore/);
   await staged.rollback();
   await staged.cleanup();
 });
