@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.1.3](https://github.com/brazaoo4/ticketera/compare/v3.1.2...v3.1.3) (2026-12-04)
+
+
+### Bug Fixes
+
+* Address Ticketera security audit findings ([89017ca](https://github.com/brazaoo4/ticketera/commit/89017ca266a4f352c81afbf2eeaf310e5bf9ae12))
+
 ## [3.1.2](https://github.com/brazaoo4/ticketera/compare/v3.1.1...v3.1.2) (2026-12-04)
 
 
