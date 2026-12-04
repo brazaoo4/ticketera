@@ -5,9 +5,10 @@ import path from "node:path";
 import ts from "typescript";
 import vm from "node:vm";
 import sharp from "sharp";
+import type { Prisma } from "@prisma/client";
 import { prisma } from "../src/lib/db";
 import { processReceiptJob } from "../src/lib/queue/receipt-worker";
-import { prepareAndEnqueueReceipt } from "../src/lib/receipts/ingest";
+import { findUploadDuplicate, prepareAndEnqueueReceipt } from "../src/lib/receipts/ingest";
 import { isCheckoutWeight } from "../src/lib/receipts/measure";
 import { getShrinkflationIncidents } from "../src/lib/analytics/shrinkflation";
 import { cleanupSyntheticSeedDataAndDuplicates } from "../src/lib/startup";
@@ -119,6 +120,39 @@ test("failed preparation marks the receipt failed and retains the original error
     throw new Error("disk full");
   }), /disk full/);
   assert.equal(updates[0].data.status, "FAILED");
+});
+
+test("duplicate uploads preserve ownership and clear only retryable rows", async (t) => {
+  let receipt = {
+    id: "r1",
+    userId: "owner",
+    status: "CONFIRMED",
+    sourceFile: "r1.webp",
+    createdAt: new Date(0),
+  };
+  stub(t, prisma.receipt, "findUnique", async () => receipt);
+  const cleanupQueries: Prisma.ReceiptWhereInput[] = [];
+  stub(t, prisma.receipt, "deleteMany", async ({ where }: { where: Prisma.ReceiptWhereInput }) => {
+    cleanupQueries.push(where);
+    return { count: 1 };
+  });
+
+  await assert.rejects(findUploadDuplicate("hash", "another-user"), /cannot be imported/);
+  assert.equal((await findUploadDuplicate("hash", "owner"))?.id, "r1");
+  receipt = { ...receipt, status: "PENDING", sourceFile: "temp", createdAt: new Date() };
+  assert.equal((await findUploadDuplicate("hash", "owner"))?.status, "PENDING");
+  assert.equal(cleanupQueries.length, 0);
+
+  receipt = { ...receipt, createdAt: new Date(0) };
+  assert.equal(await findUploadDuplicate("hash", "owner"), null);
+  const [cleanup] = cleanupQueries;
+  assert.equal(cleanup.userId, "owner");
+  assert.equal(cleanup.id, "r1");
+  assert.deepEqual(cleanup.OR?.[0], { status: "FAILED" });
+  const stale = cleanup.OR?.[1];
+  assert.equal(stale?.status, "PENDING");
+  assert.equal(stale?.sourceFile, "temp");
+  assert.ok((stale?.createdAt as Prisma.DateTimeFilter).lt instanceof Date);
 });
 
 test("startup cleanup preserves distinct products and their aliases", async (t) => {

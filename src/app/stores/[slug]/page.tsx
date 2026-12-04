@@ -1,3 +1,4 @@
+import { catalogReceiptOwner } from "@/lib/catalog/privacy";
 import React from "react";
 import { notFound } from "next/navigation";
 import Link from "next/link";
@@ -20,13 +21,14 @@ export default async function StoreDetailPage({
   params: Promise<{ slug: string }>;
 }) {
   const { slug } = await params;
+  const userId = await catalogReceiptOwner();
 
   const [store, allStores] = await Promise.all([
     prisma.store.findUnique({
       where: { slug },
       include: {
         receipts: {
-          where: { status: "CONFIRMED" },
+          where: { status: "CONFIRMED", userId },
           orderBy: { purchaseDate: "desc" },
           take: 10,
           include: {
@@ -117,7 +119,6 @@ export default async function StoreDetailPage({
         displayName: product.displayName,
         category: product.category,
         baseUnit: product.baseUnit as "KG" | "L" | "UNIT",
-        rawName: latestObs.rawName,
         currentPricePerBase,
         currentPackPrice,
         diffPercent1Y,
@@ -221,9 +222,6 @@ export default async function StoreDetailPage({
                   </div>
                   <div className="text-[13px] text-[var(--text-muted)] mt-1">
                     {p.category}
-                  </div>
-                  <div className="text-[13px] text-[var(--text-muted)] mt-1 truncate">
-                    Printed as: &ldquo;{p.rawName}&rdquo;
                   </div>
                 </div>
 

@@ -30,12 +30,11 @@ export async function stageRestoreArtifacts(
 
   return {
     cleanup,
-    async publish(renameMap: Map<string, string>, skipIds: Set<string>, replace: boolean) {
+    async publish(renameMap: Map<string, string>, replace: boolean) {
       let count = 0;
       for (const name of artifacts.keys()) {
-        const id = name.slice(0, name.lastIndexOf("."));
-        if (skipIds.has(id)) continue;
-        const target = renameMap.get(name) || name;
+        const target = renameMap.get(name);
+        if (!target) continue;
         if (!/^[a-zA-Z0-9_-]+\.(webp|pdf|json)$/.test(target)) {
           throw new Error("Unsafe restore artifact filename");
         }

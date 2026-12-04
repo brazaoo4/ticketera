@@ -9,7 +9,7 @@ export const authConfig: NextAuthConfig = {
     strategy: "jwt",
   },
   trustHost: true,
-  useSecureCookies: false,
+  useSecureCookies: process.env.NODE_ENV === "production",
   callbacks: {
     jwt({ token, user }: { token: JWT; user?: User }) {
       if (user) {

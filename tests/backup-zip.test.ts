@@ -141,6 +141,12 @@ test("parseAndVerifyBackupPayload validates v3 ZIP bundles and legacy v2.0 JSON 
     { name: "uploads/r1.webp", data: WEBP_STUB, compress: false },
   ]);
 
+  const missingArtifactZip = createZipBuffer([
+    { name: "manifest.json", data: Buffer.from(JSON.stringify(manifest)), compress: true },
+    { name: "database.json", data: dbBuf, compress: true },
+  ]);
+  assert.throws(() => parseAndVerifyBackupPayload(missingArtifactZip, "backup.zip"), /source artifact/);
+
   const verified = parseAndVerifyBackupPayload(bundleZip, "ticketera-backup.zip");
   assert.equal(verified.kind, "zip-v3");
   assert.equal(verified.checksumsVerified, true);

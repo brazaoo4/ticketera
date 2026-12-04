@@ -4,6 +4,7 @@ import React, { useState, useEffect } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { signOut } from "next-auth/react";
+import { clearTicketeraCaches } from "@/lib/ui/clear-caches";
 import {
   Home,
   ShoppingBag,
@@ -306,9 +307,10 @@ export function MobileNav({
               {user ? (
                 <button
                   type="button"
-                  onClick={() => {
+                  onClick={async () => {
                     setIsMoreOpen(false);
-                    signOut({ callbackUrl: "/login" });
+                    await clearTicketeraCaches();
+                          await signOut({ callbackUrl: "/login" });
                   }}
                   className="h-9 px-4 rounded-full border border-[var(--border)] text-[var(--negative)] hover:bg-[var(--negative-tint)] text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer ml-auto"
                 >

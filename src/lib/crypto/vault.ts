@@ -1,3 +1,4 @@
+import { getAuthSecret } from "@/lib/auth-secret";
 import crypto from "crypto";
 
 const ALGORITHM = "aes-256-gcm";
@@ -6,7 +7,7 @@ const TAG_LENGTH = 16;
 
 function getEncryptionKey(): Buffer {
   const configuredSecret =
-    process.env.AUTH_SECRET?.trim() || process.env.NEXTAUTH_SECRET?.trim();
+    getAuthSecret();
 
   if (!configuredSecret) {
     if (process.env.NODE_ENV === "production") {

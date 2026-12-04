@@ -1,4 +1,7 @@
-import NextAuth from "next-auth";
+import { createInitialAdmin } from "@/lib/initial-admin";
+import { resolveSessionIdentity } from "@/lib/auth-identity";
+import { getAuthSecret } from "@/lib/auth-secret";
+import NextAuth, { type NextAuthConfig } from "next-auth";
 import Credentials from "next-auth/providers/credentials";
 import bcrypt from "bcryptjs";
 import { prisma } from "@/lib/db";
@@ -16,39 +19,20 @@ export interface AuthenticatedUser {
   enabled: boolean;
 }
 
-export const { handlers, auth, signIn, signOut } = NextAuth({
+const authOptions: NextAuthConfig = {
   ...authConfig,
-  secret: process.env.AUTH_SECRET || process.env.NEXTAUTH_SECRET,
   callbacks: {
     ...authConfig.callbacks,
     async session({ session, token }) {
-      if (token && session.user) {
-        session.user.id = (token.id as string) || session.user.id;
-        session.user.username = (token.username as string) || (token.name as string) || session.user.username;
-        session.user.role = (token.role as "ADMIN" | "USER") || "USER";
-
-        // Heal stale token.id from previous database instances or migrations
-        try {
-          const uname = (session.user.username || session.user.name || undefined) as string | undefined;
-          const dbUser = await prisma.user.findFirst({
-            where: {
-              OR: [
-                ...(session.user.id ? [{ id: session.user.id }] : []),
-                ...(uname ? [{ username: uname }] : []),
-              ],
-            },
-            select: { id: true, username: true, role: true, enabled: true },
-          });
-
-          if (dbUser && dbUser.enabled) {
-            session.user.id = dbUser.id;
-            session.user.username = dbUser.username;
-            session.user.role = dbUser.role as "ADMIN" | "USER";
-          }
-        } catch {
-          // Fall back gracefully
-        }
+      const dbUser = await resolveSessionIdentity(token?.id);
+      if (!dbUser?.enabled) {
+        // Clear identity so all consumers, including direct page reads, fail closed.
+        session.user = undefined as unknown as typeof session.user;
+        return session;
       }
+      session.user.id = dbUser.id;
+      session.user.username = dbUser.username;
+      session.user.role = dbUser.role;
       return session;
     },
   },
@@ -73,36 +57,16 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
         }
 
         try {
-          const userCount = await prisma.user.count();
-
-          // 1. If no users exist, the 1st login automatically creates and claims the root ADMIN account!
-          if (userCount === 0) {
-            // Password policy: min 8 characters; username 3-32 alphanumeric/dash/underscore/dot
-            if (!/^[a-zA-Z0-9_.-]{3,32}$/.test(username) || password.length < 8) {
-              throw new Error("INVALID_CREDENTIALS_POLICY");
-            }
-
-            const hashedPassword = await bcrypt.hash(password, 10);
-            const firstAdmin = await prisma.user.create({
-              data: {
-                username,
-                password: hashedPassword,
-                role: "ADMIN",
-                enabled: true,
-              },
-            });
-            console.log(`[Auth] Empty database detected: created initial ADMIN account: "${username}".`);
-            return {
-              id: firstAdmin.id,
-              name: firstAdmin.username,
-              username: firstAdmin.username,
-              role: firstAdmin.role,
-            };
-          }
-
-          const user = await prisma.user.findUnique({
+          let user = await prisma.user.findUnique({
             where: { username },
           });
+
+          // Configured bootstrap credentials reserve setup for the server startup path.
+          if (!user && !process.env.INITIAL_ADMIN_PASSWORD) {
+            user = await createInitialAdmin(username, password);
+            // A concurrent first login may have created this same username.
+            if (!user) user = await prisma.user.findUnique({ where: { username } });
+          }
 
           if (!user) {
             await recordFailedLogin(username);
@@ -143,7 +107,13 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
       },
     }),
   ],
-});
+};
+
+// Next.js loads route modules during builds. Validate the runtime secret when Auth.js needs it.
+export const { handlers, auth, signIn, signOut } = NextAuth(() => ({
+  ...authOptions,
+  secret: getAuthSecret(),
+}));
 
 /**
  * Validates the current session AND verifies against PostgreSQL that the user still exists and is enabled.
@@ -155,28 +125,7 @@ export async function requireAuthUser(): Promise<AuthenticatedUser> {
     throw new Error("Unauthorized");
   }
 
-  let user = null;
-  if (session.user.id) {
-    user = await prisma.user.findUnique({
-      where: { id: session.user.id },
-      select: { id: true, username: true, role: true, enabled: true },
-    });
-  }
-
-  const uname = (session.user.username || session.user.name || undefined) as string | undefined;
-  if (!user && uname) {
-    user = await prisma.user.findUnique({
-      where: { username: uname },
-      select: { id: true, username: true, role: true, enabled: true },
-    });
-  }
-
-  if (!user && session.user.role === "ADMIN") {
-    user = await prisma.user.findFirst({
-      where: { role: "ADMIN", enabled: true },
-      select: { id: true, username: true, role: true, enabled: true },
-    });
-  }
+  const user = await resolveSessionIdentity(session.user.id);
 
   if (!user || !user.enabled) {
     throw new Error("Unauthorized");

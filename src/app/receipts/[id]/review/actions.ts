@@ -120,6 +120,13 @@ export async function confirmReceiptAction(input: ConfirmReceiptInput) {
 
     await prisma.$transaction(
       async (tx) => {
+        // Lock the parent so concurrent confirmations cannot move or replace child rows.
+        await tx.$queryRaw`SELECT id FROM "Receipt" WHERE id = ${receiptId} FOR UPDATE`;
+        const submittedIds = items.filter((item) => item.id && !item.id.startsWith("manual-")).map((item) => item.id!);
+        const ownedItems = await tx.receiptItem.count({ where: { receiptId, id: { in: submittedIds } } });
+        if (new Set(submittedIds).size !== submittedIds.length || ownedItems !== submittedIds.length) {
+          throw new Error("Invalid receipt item ownership.");
+        }
         // 1. Update Receipt details
         await tx.receipt.update({
           where: { id: receiptId },
@@ -335,7 +342,7 @@ export async function confirmReceiptAction(input: ConfirmReceiptInput) {
           if (item.id && !item.id.startsWith("manual-")) {
             submittedItemIds.push(item.id);
             await tx.receiptItem.update({
-              where: { id: item.id },
+              where: { id: item.id, receiptId },
               data: itemData,
             });
           } else {

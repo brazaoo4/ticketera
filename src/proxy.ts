@@ -1,11 +1,9 @@
-import NextAuth from "next-auth";
-import { authConfig } from "@/lib/auth.config";
-import { NextResponse } from "next/server";
+import { auth } from "@/lib/auth";
+import { NextResponse, type NextFetchEvent, type NextRequest } from "next/server";
 
-const { auth } = NextAuth(authConfig);
 
-export const proxy = auth((req) => {
-  const isLoggedIn = !!req.auth;
+const authorizeProxy = auth((req, _event: NextFetchEvent) => {
+  const isLoggedIn = !!req.auth?.user?.id;
   const { nextUrl } = req;
   const pathname = nextUrl.pathname;
   const role = req.auth?.user?.role;
@@ -74,6 +72,11 @@ export const proxy = auth((req) => {
 
   return NextResponse.next();
 });
+
+export async function proxy(request: NextRequest, event: NextFetchEvent) {
+  const handleRequest = await authorizeProxy;
+  return handleRequest(request, event);
+}
 
 export default proxy;
 

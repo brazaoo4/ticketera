@@ -16,6 +16,8 @@ import { stageRestoreArtifacts } from "./artifacts";
 
 export const BACKUP_FORMAT_VERSION = "3.0";
 const APP_VERSION = "2.5.0";
+export class BackupExportError extends Error {}
+
 const SAFE_ARTIFACT_FILENAME_RE = /^[a-zA-Z0-9_-]+\.(webp|pdf|json)$/;
 
 const BackupUserSchema = z.object({
@@ -371,7 +373,7 @@ export function parseAndVerifyBackupPayload(
   buffer: Buffer,
   filename: string
 ): ParsedBackupPayload {
-  const warnings: string[] = [];
+  const warnings: string[] = ["Imported accounts are disabled USER accounts with unusable passwords. An administrator must explicitly enable access and reset passwords."];
 
   if (isZipMagic(buffer) || filename.toLowerCase().endsWith(".zip")) {
     const entries = extractZipBuffer(buffer);
@@ -428,6 +430,14 @@ export function parseAndVerifyBackupPayload(
       }
     }
 
+    const receiptIds = new Set<string>();
+    for (const receipt of database.receipts) {
+      if (receiptIds.has(receipt.id)) throw new Error("Duplicate receipt ID in backup.");
+      receiptIds.add(receipt.id);
+      if (receipt.sourceFile !== "temp" && (!artifacts.has(receipt.sourceFile) || !receipt.sourceFile.startsWith(`${receipt.id}.`))) {
+        throw new Error("Receipt source artifact must be included and bound to its receipt.");
+      }
+    }
     return {
       kind: "zip-v3",
       formatVersion: manifest.formatVersion,
@@ -496,13 +506,18 @@ export function parseAndVerifyBackupPayload(
  * Builds a complete portable .zip backup bundle containing database records and stored receipt artifacts.
  * Explicitly excludes StoreConnection credentials.
  */
-export async function buildPortableBackupBundle(params: {
+async function generatePortableBackupBundle(params: {
   user: AuthenticatedUser;
 }): Promise<{ buffer: Buffer; filename: string; manifest: BackupManifest }> {
   const { user } = params;
   const isAdmin = user.role === "ADMIN";
   const scope: "instance" | "user" = isAdmin ? "instance" : "user";
 
+  const catalogCounts = await Promise.all([prisma.product.count(), prisma.productAlias.count(), prisma.user.count()]);
+  if (catalogCounts.some((count) => count > 10000)) throw new BackupExportError("Backup catalog or account count exceeds 10000 rows.");
+  const receiptBudget = await prisma.receipt.count({ where: isAdmin ? {} : { userId: user.id } });
+  const itemBudget = await prisma.receiptItem.count({ where: isAdmin ? {} : { receipt: { userId: user.id } } });
+  if (receiptBudget > 1000 || itemBudget > 10000) throw new BackupExportError("Backup exceeds 1000 receipts or 10000 items.");
   const [
     users,
     stores,
@@ -623,7 +638,7 @@ export async function buildPortableBackupBundle(params: {
       storeId: r.storeId,
       purchaseDate: r.purchaseDate.toISOString(),
       totalAmount: r.totalAmount !== null ? Number(r.totalAmount) : null,
-      sourceFile: r.sourceFile,
+      sourceFile: path.basename(r.sourceFile),
       fileHash: r.fileHash,
       externalTicketId: r.externalTicketId,
       aiProvider: r.aiProvider,
@@ -686,10 +701,29 @@ export async function buildPortableBackupBundle(params: {
     }
   }
 
+  const artifactPaths: string[] = [];
+  let artifactBytes = 0;
+  for (const fname of candidateFilenames) {
+    if (!SAFE_ARTIFACT_FILENAME_RE.test(fname)) continue;
+    const fullPath = getReceiptFilePath(fname);
+    const stat = await fs.promises.stat(fullPath).catch(() => null);
+    if (!stat?.isFile()) continue;
+    artifactBytes += stat.size;
+    if (artifactBytes > 32 * 1024 * 1024) throw new BackupExportError("Backup exceeds 32 MB artifact budget.");
+    artifactPaths.push(fullPath);
+    if (artifactPaths.length > 300) throw new BackupExportError("Backup exceeds 300 artifacts.");
+  }
+  const availableArtifacts = new Set(artifactPaths.map((file) => path.basename(file)));
+  for (const receipt of receipts) {
+    if (receipt.sourceFile !== "temp" && !availableArtifacts.has(path.basename(receipt.sourceFile))) {
+      throw new BackupExportError("A receipt source artifact is missing. Repair storage before exporting.");
+    }
+  }
   const artifactEntries: Array<{ name: string; data: Buffer; compress: boolean }> = [];
   const artifactChecksums: Record<string, string> = {};
 
-  for (const fname of Array.from(candidateFilenames).sort()) {
+  for (const resolvedArtifact of artifactPaths.sort()) {
+    const fname = path.basename(resolvedArtifact);
     if (!SAFE_ARTIFACT_FILENAME_RE.test(fname)) continue;
     let resolvedPath: string;
     try {
@@ -699,22 +733,20 @@ export async function buildPortableBackupBundle(params: {
     }
     if (!fs.existsSync(resolvedPath)) continue;
 
-    try {
-      const stat = await fs.promises.stat(resolvedPath);
-      if (!stat.isFile()) continue;
-      const data = await fs.promises.readFile(resolvedPath);
-      artifactChecksums[fname] = sha256Hex(data);
-      artifactEntries.push({
-        name: `uploads/${fname}`,
-        data,
-        compress: fname.toLowerCase().endsWith(".json"),
-      });
-    } catch {
-      // Skip unreadable file safely
-    }
+    const stat = await fs.promises.stat(resolvedPath);
+    if (!stat.isFile()) continue;
+    const data = await fs.promises.readFile(resolvedPath);
+    if (data.length > 32 * 1024 * 1024 || artifactEntries.reduce((sum, entry) => sum + entry.data.length, 0) + data.length > 32 * 1024 * 1024) throw new BackupExportError("Backup artifact budget exceeded.");
+    artifactChecksums[fname] = sha256Hex(data);
+    artifactEntries.push({
+      name: `uploads/${fname}`,
+      data,
+      compress: fname.toLowerCase().endsWith(".json"),
+    });
   }
 
   const dbBuffer = Buffer.from(JSON.stringify(database, null, 2), "utf8");
+  if (dbBuffer.length > 8 * 1024 * 1024) throw new BackupExportError("Backup database exceeds 8 MB budget.");
   const exportedAt = new Date().toISOString();
 
   const manifest: BackupManifest = {
@@ -844,7 +876,7 @@ export async function inspectBackupPayload(params: {
 }
 
 /**
- * Atomically restores database records and UPLOAD_DIR receipt artifacts from a verified backup payload.
+ * Restores database records and publishes artifacts under fresh receipt identifiers.
  */
 export async function executeBackupRestore(params: {
   buffer: Buffer;
@@ -864,7 +896,6 @@ export async function executeBackupRestore(params: {
   const parsed = parseAndVerifyBackupPayload(buffer, filename);
   const { database, artifacts, warnings } = parsed;
   const artifactRenameMap = new Map<string, string>();
-  const skipArtifactIds = new Set<string>();
 
   let restoredReceipts = 0;
   let skippedReceipts = 0;
@@ -904,9 +935,9 @@ export async function executeBackupRestore(params: {
             data: {
               id: targetId,
               username: bu.username,
-              password: bu.password,
-              role: bu.role,
-              enabled: bu.enabled,
+              password: crypto.randomBytes(48).toString("hex"),
+              role: "USER",
+              enabled: false,
               ...(bu.createdAt ? { createdAt: new Date(bu.createdAt) } : {}),
             },
           });
@@ -1062,9 +1093,8 @@ export async function executeBackupRestore(params: {
 
       // 5. Resolve Receipts & ReceiptItems
       const existingReceipts = await tx.receipt.findMany({
-        select: { id: true, fileHash: true, externalTicketId: true, sourceFile: true },
+        select: { id: true, userId: true, fileHash: true, externalTicketId: true },
       });
-      const existingReceiptIds = new Set(existingReceipts.map((r) => r.id));
 
       const itemsByReceiptId = new Map<
         string,
@@ -1077,43 +1107,39 @@ export async function executeBackupRestore(params: {
       }
 
       for (const r of database.receipts) {
+        const mappedUserId = userIdMap.get(r.userId) || adminUser.id;
         const duplicate = existingReceipts.find((existing) =>
           existing.fileHash === r.fileHash ||
           (r.externalTicketId && existing.externalTicketId === r.externalTicketId)
         );
         if (duplicate) {
           skippedReceipts++;
-          // Repair absent companion files even when receipt IDs differ.
-          for (const ext of ["webp", "pdf", "json"]) {
-            artifactRenameMap.set(`${r.id}.${ext}`, `${duplicate.id}.${ext}`);
-          }
-          if (SAFE_ARTIFACT_FILENAME_RE.test(duplicate.sourceFile)) {
-            const ext = path.extname(duplicate.sourceFile);
-            artifactRenameMap.set(`${r.id}${ext}`, duplicate.sourceFile);
+          // A duplicate may repair files only within the mapped owner's receipt namespace.
+          if (mode === "merge" && duplicate.userId === mappedUserId) {
+            for (const ext of ["webp", "pdf", "json"]) {
+              artifactRenameMap.set(`${r.id}.${ext}`, `${duplicate.id}.${ext}`);
+            }
           }
           continue;
         }
 
-        const mappedUserId = userIdMap.get(r.userId) || adminUser.id;
         const mappedStoreId = storeIdMap.get(r.storeId);
         if (!mappedStoreId) {
           skippedReceipts++;
-          skipArtifactIds.add(r.id);
           continue;
         }
 
-        let targetReceiptId = r.id;
-        let targetSourceFile = path.basename(r.sourceFile || `${r.id}.webp`);
-        if (existingReceiptIds.has(r.id)) {
-          targetReceiptId = crypto.randomUUID();
-          for (const ext of ["webp", "pdf", "json"]) {
-            artifactRenameMap.set(`${r.id}.${ext}`, `${targetReceiptId}.${ext}`);
+        const targetReceiptId = crypto.randomUUID();
+        let targetSourceFile = "temp";
+        for (const ext of ["webp", "pdf", "json"]) {
+          artifactRenameMap.set(`${r.id}.${ext}`, `${targetReceiptId}.${ext}`);
+        }
+        if (r.sourceFile !== "temp") {
+          const source = path.basename(r.sourceFile);
+          if (parsed.kind === "zip-v3" && (!artifacts.has(source) || !source.startsWith(`${r.id}.`))) {
+            throw new Error("Receipt source artifact must be included and bound to its receipt.");
           }
-          if (targetSourceFile.startsWith(`${r.id}.`)) {
-            targetSourceFile = `${targetReceiptId}${targetSourceFile.slice(
-              r.id.length
-            )}`;
-          }
+          if (artifacts.has(source)) targetSourceFile = artifactRenameMap.get(source) || "temp";
         }
 
         await tx.receipt.create({
@@ -1139,12 +1165,11 @@ export async function executeBackupRestore(params: {
           },
         });
 
-        existingReceiptIds.add(targetReceiptId);
         existingReceipts.push({
           id: targetReceiptId,
+          userId: mappedUserId,
           fileHash: r.fileHash,
           externalTicketId: r.externalTicketId ?? null,
-          sourceFile: targetSourceFile,
         });
 
         const rItems = itemsByReceiptId.get(r.id) || [];
@@ -1222,7 +1247,7 @@ export async function executeBackupRestore(params: {
           }
         }
       }
-      restoredArtifacts = await staged.publish(artifactRenameMap, skipArtifactIds, mode === "replace");
+      restoredArtifacts = await staged.publish(artifactRenameMap, mode === "replace");
     },
     { timeout: 60000 }
   ).catch(async (error) => {
@@ -1248,4 +1273,17 @@ export async function executeBackupRestore(params: {
     restoredArtifacts,
     warnings,
   };
+}
+
+let bundleExportRunning = false;
+
+/** A bounded export runs once per web process to keep peak heap usage predictable. */
+export async function buildPortableBackupBundle(params: { user: AuthenticatedUser }) {
+  if (bundleExportRunning) throw new BackupExportError("A backup export is already running. Try again later.");
+  bundleExportRunning = true;
+  try {
+    return await generatePortableBackupBundle(params);
+  } finally {
+    bundleExportRunning = false;
+  }
 }
