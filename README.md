@@ -148,7 +148,7 @@ docker compose up -d
 Open [http://localhost:3000](http://localhost:3000) in your browser.
 
 > [!TIP]
-> **First Login Onboarding:** If no users exist, the very first user who signs in through the `/login` screen automatically claims the root **ADMIN** account. Alternatively, provide `INITIAL_ADMIN_USER` and `INITIAL_ADMIN_PASSWORD` in your environment.
+> **First Login Onboarding:** If no users exist, the very first user who signs in through the `/login` screen automatically claims the root **ADMIN** account. Complete this first login before exposing the instance to the public internet. Concurrent first logins create a single administrator. Alternatively, provide `INITIAL_ADMIN_USER` and `INITIAL_ADMIN_PASSWORD` in your environment to reserve setup for those credentials.
 
 ---
 

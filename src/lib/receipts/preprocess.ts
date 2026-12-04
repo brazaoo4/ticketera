@@ -124,48 +124,18 @@ export async function preprocessReceipt(
     const webpFileName = `${safeId}.webp`;
     const webpFullPath = getReceiptArtifactPath(safeId, "webp");
 
-    // 1. Preserve original PDF on disk for record-keeping and audit
+    // Validate page and pixel limits before persisting or sending a PDF to providers.
+    const renderedBuffer = await renderPdfToImage(buffer);
+    const extractedText = await extractTextFromPdf(buffer);
     await fs.promises.writeFile(pdfFullPath, buffer);
-
-    // 2. Render high-res WebP image for vision AI and review workstation
-    let renderedBuffer: Buffer | null = null;
-    try {
-      renderedBuffer = await renderPdfToImage(buffer);
-      await fs.promises.writeFile(webpFullPath, renderedBuffer);
-    } catch (renderErr) {
-      console.warn("[Preprocess] PDF rendering to WebP failed for receipt:", safeId, renderErr);
-    }
-
-    // 3. Extract text if digital text stream is present
-    let extractedText: string | null = null;
-    try {
-      const text = await extractTextFromPdf(buffer);
-      if (text && text.length >= 40) {
-        extractedText = text;
-      }
-    } catch (pdfErr) {
-      console.warn("[Preprocess] PDF text extraction failed for receipt:", safeId, pdfErr);
-    }
-
-    if (renderedBuffer) {
-      return {
-        kind: extractedText ? "pdf-text" : "image",
-        sourceFile: webpFileName,
-        fullPath: webpFullPath,
-        processedBuffer: renderedBuffer,
-        extractedText,
-        mimeType: "image/webp",
-      };
-    }
-
-    // Fallback if rendering failed: keep raw PDF
+    await fs.promises.writeFile(webpFullPath, renderedBuffer);
     return {
-      kind: extractedText ? "pdf-text" : "pdf-vision",
-      sourceFile: pdfFileName,
-      fullPath: pdfFullPath,
-      processedBuffer: buffer,
+      kind: extractedText ? "pdf-text" : "image",
+      sourceFile: webpFileName,
+      fullPath: webpFullPath,
+      processedBuffer: renderedBuffer,
       extractedText,
-      mimeType: "application/pdf",
+      mimeType: "image/webp",
     };
   }
 
@@ -200,17 +170,7 @@ export async function preprocessReceipt(
       mimeType: "image/webp",
     };
   } catch (sharpErr) {
-    console.warn("[Preprocess] Sharp enhancement failed, saving raw buffer for receipt:", safeId, sharpErr);
-    // Fallback: save raw buffer
-    await fs.promises.writeFile(fullPath, buffer);
-    return {
-      kind: "image",
-      sourceFile: fileName,
-      fullPath,
-      processedBuffer: buffer,
-      extractedText: null,
-      mimeType: magicMime || rawMimeType || "image/jpeg",
-    };
+    throw sharpErr;
   }
 }
 
@@ -227,6 +187,7 @@ export async function stitchAndPreprocessImages(
     fs.mkdirSync(UPLOAD_DIR, { recursive: true });
   }
 
+  if (buffers.length < 2 || buffers.length > 15) throw new Error("Stitch requires 2 to 15 images.");
   const safeId = assertSafeReceiptId(receiptId);
   const fileName = `${safeId}.webp`;
   const fullPath = getReceiptArtifactPath(safeId, "webp");
@@ -237,6 +198,13 @@ export async function stitchAndPreprocessImages(
     let currentTop = 0;
 
     for (const buf of buffers) {
+      const metadata = await sharp(buf, { limitInputPixels: 64_000_000 }).metadata();
+      const swapped = (metadata.orientation || 1) >= 5;
+      const width = swapped ? metadata.height : metadata.width;
+      const height = swapped ? metadata.width : metadata.height;
+      if (!width || !height || (currentTop + Math.ceil(height * TARGET_WIDTH / width)) * TARGET_WIDTH > 16_000_000) {
+        throw new Error("Stitched image exceeds pixel budget.");
+      }
       // Auto-orient via EXIF and resize to standard width with decompression bomb limit
       const processed = await sharp(buf, { limitInputPixels: 64_000_000 })
         .rotate()
@@ -254,6 +222,7 @@ export async function stitchAndPreprocessImages(
       });
 
       currentTop += processed.info.height;
+      if (currentTop * TARGET_WIDTH > 16_000_000) throw new Error("Stitched image exceeds pixel budget.");
     }
 
     const totalHeight = Math.max(currentTop, 100);
@@ -286,8 +255,7 @@ export async function stitchAndPreprocessImages(
     };
   } catch (stitchErr) {
     console.warn("[Preprocess] Image stitching failed, falling back to first image for receipt:", safeId, stitchErr);
-    // Fallback: preprocess first buffer
-    return preprocessReceipt(safeId, buffers[0], "image/jpeg");
+    throw stitchErr;
   }
 }
 

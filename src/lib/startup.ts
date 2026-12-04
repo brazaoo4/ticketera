@@ -1,3 +1,4 @@
+import { createInitialAdmin } from "@/lib/initial-admin";
 import { prisma } from "@/lib/db";
 import { refreshStaleDiaTicketPreviews } from "@/lib/integrations/dia/render-ticket";
 
@@ -499,20 +500,11 @@ export async function bootstrapAdminUser() {
 
   if (adminUser && adminPassword) {
     try {
-      const existingUser = await prisma.user.findUnique({
-        where: { username: adminUser },
-      });
-      if (!existingUser) {
-        const bcrypt = (await import("bcryptjs")).default;
-        const hashedPassword = await bcrypt.hash(adminPassword, 10);
-        await prisma.user.create({
-          data: {
-            username: adminUser,
-            password: hashedPassword,
-            role: "ADMIN",
-            enabled: true,
-          },
-        });
+      if (!/^[a-zA-Z0-9_.-]{3,32}$/.test(adminUser) || adminPassword.length < 16 || /change|password/i.test(adminPassword)) {
+        throw new Error("Initial administrator credentials require a valid username and a strong password of at least 16 characters.");
+      }
+      const created = await createInitialAdmin(adminUser, adminPassword);
+      if (created) {
         console.log(`✅ [Startup] Bootstrapped initial admin user "${adminUser}" from environment.`);
       }
     } catch (err) {

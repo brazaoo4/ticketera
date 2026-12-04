@@ -26,18 +26,9 @@ export async function loadDemoData(): Promise<{ success: boolean; count: number 
   }
 
   // 2. Ensure an owner user exists
-  let user = await prisma.user.findFirst({ orderBy: { createdAt: "asc" } });
+  const user = await prisma.user.findFirst({ orderBy: { createdAt: "asc" } });
   if (!user) {
-    const bcrypt = (await import("bcryptjs")).default;
-    const hashedPassword = await bcrypt.hash("demo12345", 10);
-    user = await prisma.user.create({
-      data: {
-        username: "demo_admin",
-        password: hashedPassword,
-        role: "ADMIN",
-        enabled: true,
-      },
-    });
+    throw new Error("Create the initial administrator before loading demo data.");
   }
 
   // 3. Ensure core stores exist

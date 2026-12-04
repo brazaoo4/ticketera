@@ -1,3 +1,4 @@
+import { aggregateCatalogSightings } from "@/lib/catalog/aggregate-sightings";
 import React from "react";
 import { prisma } from "@/lib/db";
 import { ProductsClient, CatalogProduct } from "./products-client";
@@ -57,14 +58,14 @@ export default async function ProductsPage() {
     nutriScore: p.nutriScore ?? null,
     novaGroup: p.novaGroup ?? null,
     ean: p.ean ?? null,
-    sightings: p.receiptItems.map((item) => ({
+    sightings: aggregateCatalogSightings(p.receiptItems.map((item) => ({
       purchaseDate: item.receipt.purchaseDate.toISOString(),
       storeName: item.receipt.store.name,
       storeSlug: item.receipt.store.slug,
       storeBrandHex: item.receipt.store.brandHex || "#15803D",
       unitPrice: Number(item.unitPrice),
       pricePerBaseUnit: Number(item.pricePerBaseUnit),
-    })),
+    }))),
   }));
 
   return <ProductsClient products={catalogProducts} />;

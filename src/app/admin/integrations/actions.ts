@@ -1,6 +1,6 @@
 "use server";
 
-import { auth } from "@/lib/auth";
+import { requireAuthUser } from "@/lib/auth";
 import { prisma } from "@/lib/db";
 import { revalidatePath } from "next/cache";
 import {
@@ -14,35 +14,8 @@ import { syncDiaConnection } from "@/lib/queue/dia-sync-worker";
 import { ensureDiaSyncSchedule } from "@/lib/queue/dia-sync-queue";
 
 async function resolveAuthUser() {
-  const session = await auth();
-  if (!session?.user) {
-    throw new Error("Unauthorized. Please log in.");
-  }
-
-  let user = null;
-  if (session.user.id) {
-    user = await prisma.user.findUnique({
-      where: { id: session.user.id },
-    });
-  }
-
-  if (!user && session.user.username) {
-    user = await prisma.user.findUnique({
-      where: { username: session.user.username },
-    });
-  }
-
-  if (!user) {
-    user = await prisma.user.findFirst({
-      where: { role: "ADMIN", enabled: true },
-    });
-  }
-
-  if (!user) {
-    throw new Error("User account not found in database. Please log out and log in again.");
-  }
-
-  return { session, user };
+  const user = await requireAuthUser();
+  return { session: { user }, user };
 }
 
 async function verifyConnectionOwnership(connectionId: string) {

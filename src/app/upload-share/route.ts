@@ -1,3 +1,4 @@
+import { readUploadForm, UploadLimitError } from "@/lib/receipts/upload-limits";
 import { NextRequest, NextResponse } from "next/server";
 import { requireAuthUser } from "@/lib/auth";
 import { prisma } from "@/lib/db";
@@ -34,8 +35,9 @@ export async function POST(req: NextRequest) {
     return NextResponse.redirect(new URL("/upload?error=ratelimit", req.url), 303);
   }
 
+  let activeReceiptId: string | null = null;
   try {
-    const formData = await req.formData();
+    const formData = await readUploadForm(req);
 
     // 1. Locate the shared file (primary field is "file", with fallback scan for any shared file)
     let file = formData.get("file") as File | null;
@@ -77,13 +79,16 @@ export async function POST(req: NextRequest) {
     const fileHash = computeFileHash(fileBuffer);
     const existing = await prisma.receipt.findUnique({
       where: { fileHash },
-      select: { id: true, status: true },
+      select: { userId: true, id: true, status: true },
     });
 
+    if (existing && existing.userId !== user.id) {
+      throw new Error("This file cannot be imported. Contact an administrator.");
+    }
     if (existing) {
       if (existing.status === "FAILED") {
         console.log(`[UploadShare] Purging previous FAILED receipt ${existing.id} so user can re-share.`);
-        await prisma.receipt.delete({ where: { id: existing.id } }).catch(() => null);
+        await prisma.receipt.delete({ where: { id: existing.id, userId: user.id, status: "FAILED" } }).catch(() => null);
       } else {
         return NextResponse.redirect(
           new URL(`/upload?duplicateId=${existing.id}&receiptId=${existing.id}`, req.url),
@@ -123,6 +128,7 @@ export async function POST(req: NextRequest) {
       },
     });
 
+    activeReceiptId = receipt.id;
     // 6. Preprocess image (Sharp thermal contrast enhancement or PDF text extraction)
     const preprocessed = await preprocessReceipt(
       receipt.id,
@@ -138,6 +144,7 @@ export async function POST(req: NextRequest) {
 
     // 8. Enqueue background AI extraction in BullMQ
     await enqueueReceiptParse(receipt.id);
+    activeReceiptId = null;
 
     // 9. Redirect to the upload workstation with active status polling
     return NextResponse.redirect(
@@ -145,6 +152,10 @@ export async function POST(req: NextRequest) {
       303
     );
   } catch (error) {
+    if (activeReceiptId) {
+      await prisma.receipt.updateMany({ where: { id: activeReceiptId, userId: user.id, status: "PENDING" }, data: { status: "FAILED", errorMessage: "Upload preprocessing or enqueue failed." } });
+    }
+    if (error instanceof UploadLimitError) return NextResponse.json({ error: error.message }, { status: 413 });
     console.error("[UploadShare] Unexpected error processing shared receipt:", error);
     return NextResponse.redirect(new URL("/upload?error=processing", req.url), 303);
   }

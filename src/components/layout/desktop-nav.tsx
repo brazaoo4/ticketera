@@ -4,6 +4,7 @@ import React, { useState, useRef, useEffect } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { signOut } from "next-auth/react";
+import { clearTicketeraCaches } from "@/lib/ui/clear-caches";
 import {
   Plus,
   Search,
@@ -240,9 +241,10 @@ export function DesktopNav({
 
                       <button
                         type="button"
-                        onClick={() => {
+                        onClick={async () => {
                           setIsUserMenuOpen(false);
-                          signOut({ callbackUrl: "/login" });
+                          await clearTicketeraCaches();
+                          await signOut({ callbackUrl: "/login" });
                         }}
                         className="w-full flex items-center gap-2 px-3 py-2 rounded-xl text-[var(--negative)] hover:bg-[var(--negative-tint)] transition-colors whitespace-nowrap text-left cursor-pointer font-medium"
                       >

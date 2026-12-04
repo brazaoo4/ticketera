@@ -299,9 +299,10 @@ export async function importDiaTicket({
     where: {
       OR: [{ externalTicketId }, { fileHash }],
     },
-    select: { id: true, totalAmount: true },
+    select: { id: true, userId: true, totalAmount: true },
   });
 
+  if (existingReceipt && existingReceipt.userId !== userId) throw new Error("DIA receipt belongs to another user.");
   if (existingReceipt) {
     return {
       receiptId: existingReceipt.id,

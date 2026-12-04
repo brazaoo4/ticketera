@@ -54,6 +54,7 @@ export async function extractTextFromPdf(buffer: Buffer): Promise<string | null>
   const parser = new PDFParse({ data: new Uint8Array(buffer) });
 
   try {
+    await checkPdfBudget(parser);
     const result = await parser.getText({ pageJoiner: "" });
     await parser.destroy();
 
@@ -90,8 +91,9 @@ export async function renderPdfToImage(buffer: Buffer): Promise<Buffer> {
   const parser = new PDFParse({ data: new Uint8Array(buffer) });
 
   try {
-    // scale: 2 produces crisp, legible receipt text without excessive memory consumption
-    const screenshot = await parser.getScreenshot({ scale: 2 });
+    await checkPdfBudget(parser);
+    // Normalize width after checking the total rendered pixel budget.
+    const screenshot = await parser.getScreenshot({ desiredWidth: 1600 });
     await parser.destroy();
 
     if (!screenshot || !screenshot.pages || screenshot.pages.length === 0) {
@@ -127,6 +129,7 @@ export async function renderPdfToImage(buffer: Buffer): Promise<Buffer> {
       });
 
       currentTop += resized.info.height;
+      if (currentTop * TARGET_WIDTH > 16_000_000) throw new Error("PDF canvas exceeds pixel budget.");
     }
 
     return await sharp({
@@ -148,4 +151,16 @@ export async function renderPdfToImage(buffer: Buffer): Promise<Buffer> {
     await parser.destroy().catch(() => null);
     throw err;
   }
+}
+
+async function checkPdfBudget(parser: import("pdf-parse").PDFParse) {
+  const summary = await parser.getInfo();
+  if (summary.total > 10) throw new Error("PDF exceeds 10 pages.");
+  const info = await parser.getInfo({ parsePageInfo: true });
+  let pixels = 0;
+  for (const page of info.pages) {
+    if (!(page.width > 0 && page.height > 0)) throw new Error("Invalid PDF page dimensions.");
+    pixels += 1600 * Math.ceil(1600 * page.height / page.width);
+  }
+  if (pixels > 16_000_000) throw new Error("PDF exceeds 16 million rendered pixels.");
 }

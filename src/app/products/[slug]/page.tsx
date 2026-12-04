@@ -1,3 +1,4 @@
+import { catalogReceiptOwner } from "@/lib/catalog/privacy";
 import React from "react";
 import { notFound } from "next/navigation";
 import { prisma } from "@/lib/db";
@@ -16,6 +17,7 @@ export default async function ProductDetailPage({
   params: Promise<{ slug: string }>;
 }) {
   const { slug } = await params;
+  const userId = await catalogReceiptOwner();
 
   const [product, allProducts] = await Promise.all([
     prisma.product.findUnique({
@@ -27,6 +29,7 @@ export default async function ProductDetailPage({
             excluded: false,
             receipt: {
               status: "CONFIRMED",
+              userId,
             },
           },
           include: {
@@ -40,11 +43,6 @@ export default async function ProductDetailPage({
             receipt: {
               purchaseDate: "asc",
             },
-          },
-        },
-        aliases: {
-          include: {
-            store: true,
           },
         },
       },
@@ -89,24 +87,15 @@ export default async function ProductDetailPage({
     quantity: Number(item.quantity),
   }));
 
-  const aliases = product.aliases.map((a) => ({
-    id: a.id,
-    storeId: a.storeId,
-    storeName: a.store.name,
-    storeBrandHex: a.store.brandHex || "#15803D",
-    rawAlias: a.rawAlias,
-    unitMeasurePerPack:
-      a.unitMeasurePerPack !== null ? Number(a.unitMeasurePerPack) : null,
-    isVariableWeight: !!a.isVariableWeight,
-  }));
 
   const session = await auth();
   const canDelete = !!session?.user;
   const isAdmin = session?.user?.role === "ADMIN";
 
-  const shrinkflationIncidents = await getShrinkflationIncidents({
+  const shrinkflationIncidents = userId ? await getShrinkflationIncidents({
     productSlug: slug,
-  });
+    userId,
+  }) : [];
 
   return (
     <div className="max-w-[1120px] mx-auto px-4 sm:px-6 py-7 sm:py-10">
@@ -134,7 +123,7 @@ export default async function ProductDetailPage({
         }}
         allProducts={allProducts}
         sightings={sightings}
-        aliases={aliases}
+        aliases={[]}
         shrinkflationIncidents={shrinkflationIncidents}
         canDelete={canDelete}
         isAdmin={isAdmin}

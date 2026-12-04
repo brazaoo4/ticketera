@@ -1,3 +1,4 @@
+import { readUploadForm, UploadLimitError } from "@/lib/receipts/upload-limits";
 import { NextRequest, NextResponse } from "next/server";
 import { requireAuthUser } from "@/lib/auth";
 import { prisma } from "@/lib/db";
@@ -40,15 +41,16 @@ export async function POST(req: NextRequest) {
     );
   }
 
+  let activeReceiptId: string | null = null;
   try {
-    const formData = await req.formData();
+    const formData = await readUploadForm(req);
     // Gather all uploaded files (from "files" or "file")
     let rawFiles: File[] = formData.getAll("files") as File[];
     if (!rawFiles || rawFiles.length === 0) {
       rawFiles = formData.getAll("file") as File[];
     }
     // Filter out any empty entries
-    const files = rawFiles.filter((f) => f && f.size > 0);
+    const files = rawFiles.filter((f) => f && typeof f !== "string" && f.size > 0);
 
     const mode = (formData.get("mode") as string) || "batch"; // "batch" | "stitch"
     const storeIdParam = formData.get("storeId") as string | null;
@@ -150,13 +152,16 @@ export async function POST(req: NextRequest) {
 
       const existing = await prisma.receipt.findUnique({
         where: { fileHash },
-        select: { id: true, status: true, totalAmount: true },
+        select: { userId: true, id: true, status: true, totalAmount: true },
       });
 
+      if (existing && existing.userId !== user.id) {
+        throw new Error("This file cannot be imported. Contact an administrator.");
+      }
       if (existing) {
         if (existing.status === "FAILED") {
           console.log(`[UploadRoute] Purging previous FAILED stitched receipt ${existing.id} for clean retry.`);
-          await prisma.receipt.delete({ where: { id: existing.id } }).catch(() => null);
+          await prisma.receipt.delete({ where: { id: existing.id, userId: user.id, status: "FAILED" } }).catch(() => null);
         } else {
           return NextResponse.json({
             duplicate: true,
@@ -187,6 +192,7 @@ export async function POST(req: NextRequest) {
         },
       });
 
+      activeReceiptId = receipt.id;
       // Stitch and enhance images into single receipt
       const preprocessed = await stitchAndPreprocessImages(buffers, receipt.id);
 
@@ -197,6 +203,7 @@ export async function POST(req: NextRequest) {
 
       // Enqueue job into BullMQ queue
       await enqueueReceiptParse(receipt.id);
+      activeReceiptId = null;
 
       return NextResponse.json(
         {
@@ -258,13 +265,16 @@ export async function POST(req: NextRequest) {
         const fileHash = computeFileHash(fileBuffer);
         const existing = await prisma.receipt.findUnique({
           where: { fileHash },
-          select: { id: true, status: true },
+          select: { userId: true, id: true, status: true },
         });
 
+        if (existing && existing.userId !== user.id) {
+          throw new Error("This file cannot be imported. Contact an administrator.");
+        }
         if (existing) {
           if (existing.status === "FAILED") {
             console.log(`[UploadRoute] Purging previous FAILED receipt ${existing.id} so user can retry.`);
-            await prisma.receipt.delete({ where: { id: existing.id } }).catch(() => null);
+            await prisma.receipt.delete({ where: { id: existing.id, userId: user.id, status: "FAILED" } }).catch(() => null);
           } else {
             results.push({
               receiptId: existing.id,
@@ -287,6 +297,7 @@ export async function POST(req: NextRequest) {
           },
         });
 
+        activeReceiptId = receipt.id;
         const preprocessed = await preprocessReceipt(
           receipt.id,
           fileBuffer,
@@ -299,6 +310,7 @@ export async function POST(req: NextRequest) {
         });
 
         await enqueueReceiptParse(receipt.id);
+      activeReceiptId = null;
 
         results.push({
           receiptId: receipt.id,
@@ -307,6 +319,10 @@ export async function POST(req: NextRequest) {
           duplicate: false,
         });
       } catch (itemErr) {
+        if (activeReceiptId) {
+          await prisma.receipt.updateMany({ where: { id: activeReceiptId, userId: user.id, status: "PENDING" }, data: { status: "FAILED", errorMessage: "Upload preprocessing or enqueue failed." } });
+          activeReceiptId = null;
+        }
         console.error("[UploadRoute] Error processing file:", file.name, itemErr);
         results.push({
           receiptId: "",
@@ -331,6 +347,10 @@ export async function POST(req: NextRequest) {
       { status: 201 }
     );
   } catch (error) {
+    if (activeReceiptId) {
+      await prisma.receipt.updateMany({ where: { id: activeReceiptId, userId: user.id, status: "PENDING" }, data: { status: "FAILED", errorMessage: "Upload preprocessing or enqueue failed." } });
+    }
+    if (error instanceof UploadLimitError) return NextResponse.json({ error: error.message }, { status: 413 });
     console.error("[UploadRoute] Upload error:", error);
     return NextResponse.json(
       {

@@ -17,7 +17,7 @@ services:
     cap_drop:
       - ALL
     ports:
-      - "${PORT:-3000}:3000"
+      - "127.0.0.1:${PORT:-3000}:3000"
     environment:
       # Core Server Settings
       - NODE_ENV=production
@@ -34,8 +34,8 @@ services:
       # 2. SECURITY & AUTHENTICATION
       # ========================================================================
       # Generate random 32+ byte strings with: openssl rand -base64 32
-      - AUTH_SECRET=${AUTH_SECRET:-change_this_auth_secret_with_openssl_rand_base64_32}
-      - NEXTAUTH_SECRET=${NEXTAUTH_SECRET:-change_this_auth_secret_with_openssl_rand_base64_32}
+      - AUTH_SECRET=${AUTH_SECRET:?Set a random AUTH_SECRET of at least 32 characters}
+      - NEXTAUTH_SECRET=${AUTH_SECRET:?Set a random AUTH_SECRET of at least 32 characters}
       - AUTH_TRUST_HOST=true
 
       # Catalog Access Policy: "false" requires login; "true" enables public viewing

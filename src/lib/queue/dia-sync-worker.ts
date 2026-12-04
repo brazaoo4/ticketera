@@ -165,10 +165,7 @@ export async function syncDiaConnection(
 
         if (existing) {
           if (existing.userId !== connection.userId) {
-            await prisma.receipt.update({
-              where: { id: existing.id },
-              data: { userId: connection.userId },
-            });
+            throw new Error("DIA ticket is already associated with another user.");
           }
           skippedCount++;
           continue;

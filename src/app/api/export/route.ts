@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { requireAuthUser } from "@/lib/auth";
 import { prisma } from "@/lib/db";
 import { checkRateLimit } from "@/lib/rate-limit";
-import { buildPortableBackupBundle } from "@/lib/backup/bundle";
+import { buildPortableBackupBundle, BackupExportError } from "@/lib/backup/bundle";
 
 export const dynamic = "force-dynamic";
 
@@ -60,16 +60,21 @@ export async function GET(req: NextRequest) {
       );
     }
 
-    const { buffer, filename } = await buildPortableBackupBundle({ user });
-    return new NextResponse(new Uint8Array(buffer), {
-      status: 200,
-      headers: {
-        "Content-Type": "application/zip",
-        "X-Content-Type-Options": "nosniff",
-        "Cache-Control": "no-store",
-        "Content-Disposition": `attachment; filename="${filename}"`,
-      },
-    });
+    try {
+      const { buffer, filename } = await buildPortableBackupBundle({ user });
+      return new NextResponse(new Uint8Array(buffer), {
+        status: 200,
+        headers: {
+          "Content-Type": "application/zip",
+          "X-Content-Type-Options": "nosniff",
+          "Cache-Control": "no-store",
+          "Content-Disposition": `attachment; filename="${filename}"`,
+        },
+      });
+    } catch (error) {
+      if (error instanceof BackupExportError) return NextResponse.json({ error: error.message }, { status: 413 });
+      throw error;
+    }
   }
 
   // Compute date range cutoff

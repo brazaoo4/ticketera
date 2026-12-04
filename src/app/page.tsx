@@ -1,3 +1,5 @@
+import { aggregateCatalogSightings } from "@/lib/catalog/aggregate-sightings";
+import { catalogReceiptOwner } from "@/lib/catalog/privacy";
 import React from "react";
 import { prisma } from "@/lib/db";
 import {
@@ -11,6 +13,7 @@ import { EmptyStateDemoCard } from "@/components/demo/empty-state-demo-card";
 export const dynamic = "force-dynamic";
 
 export default async function HomePage() {
+  const userId = await catalogReceiptOwner();
   const [dbProducts, dbReceipts, dbStores, totalReceiptsCount] =
     await Promise.all([
       prisma.product.findMany({
@@ -51,7 +54,7 @@ export default async function HomePage() {
         orderBy: [{ isStaple: "desc" }, { displayName: "asc" }],
       }),
       prisma.receipt.findMany({
-        where: { status: "CONFIRMED" },
+        where: { status: "CONFIRMED", userId },
         include: {
           store: true,
           items: {
@@ -116,7 +119,7 @@ export default async function HomePage() {
     category: p.category,
     baseUnit: p.baseUnit as "KG" | "L" | "UNIT",
     isStaple: p.isStaple,
-    sightings: p.receiptItems.map((item) => ({
+    sightings: aggregateCatalogSightings(p.receiptItems.map((item) => ({
       purchaseDate: item.receipt.purchaseDate.toISOString(),
       storeName: item.receipt.store.name,
       storeSlug: item.receipt.store.slug,
@@ -125,8 +128,8 @@ export default async function HomePage() {
       pricePerBaseUnit: Number(item.pricePerBaseUnit),
       unitMeasure: Number(item.unitMeasure),
       quantity: Number(item.quantity),
-      rawName: item.rawName,
-    })),
+      rawName: "",
+    }))),
   }));
 
   const recentReceipts: RecentReceiptItem[] = dbReceipts.map((r) => ({
