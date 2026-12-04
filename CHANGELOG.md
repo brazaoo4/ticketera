@@ -1,5 +1,13 @@
 # Changelog
 
+## [3.1.2](https://github.com/brazaoo4/ticketera/compare/v3.1.1...v3.1.2) (2026-12-04)
+
+
+### Bug Fixes
+
+* preserve receipt quantities and recover failed ingestion and restores ([da3096f](https://github.com/brazaoo4/ticketera/commit/da3096f053cc8445c8a75dea7c2fe649df242c7c))
+* preserve receipt quantities and recover failed ingestion and restores ([c49c4ae](https://github.com/brazaoo4/ticketera/commit/c49c4aef9af8fa0797f7a9c04d8fe7ee09778efd))
+
 ## [3.1.1](https://github.com/brazaoo4/ticketera/compare/v3.1.0...v3.1.1) (2026-12-02)
 
 

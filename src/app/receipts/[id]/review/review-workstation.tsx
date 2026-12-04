@@ -35,6 +35,7 @@ import {
   getNovaGroupMeta,
   getNutriScoreBadgeStyle,
 } from "@/lib/analytics/nutrition";
+import { isCheckoutWeight } from "@/lib/receipts/measure";
 import { CANONICAL_CATEGORIES } from "@/lib/ai/schema";
 import { ReceiptViewer } from "./receipt-viewer";
 import { ProductSearchModal, type SearchedProduct } from "./product-search-modal";
@@ -80,6 +81,7 @@ export interface SerializedReceiptItem {
   isDiscount: boolean;
   excluded: boolean;
   confirmed: boolean;
+  isVariableWeight?: boolean;
   productId: string | null;
   product?: SerializedProduct | null;
 }
@@ -165,9 +167,7 @@ function buildInitialItems(
     unitMeasure: it.unitMeasure || 1,
     pricePerBaseUnit: it.pricePerBaseUnit || 0,
     isVariableWeight:
-      it.baseUnit === "KG" &&
-      it.unitMeasure > 0 &&
-      Math.abs(it.unitMeasure - 1) > 0.001,
+      isCheckoutWeight(it),
     isDiscount: Boolean(it.isDiscount),
     excluded: Boolean(it.excluded),
     isEditing: false,
@@ -1298,6 +1298,20 @@ export function ReviewWorkstation({
                               />
                             </div>
                           </div>
+
+                          {item.baseUnit === "KG" && (
+                            <label className="inline-flex items-center gap-2 text-[13px]">
+                              <input
+                                type="checkbox"
+                                checked={Boolean(item.isVariableWeight)}
+                                onChange={(e) => updateItem(item.localKey, (prev) => ({
+                                  ...prev,
+                                  isVariableWeight: e.target.checked,
+                                }))}
+                              />
+                              Weighed at checkout
+                            </label>
+                          )}
 
                           <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
                             {!item.productId ? (
