@@ -11,7 +11,6 @@ const nextConfig: NextConfig = {
     "pdfjs-dist",
     "bullmq",
     "ioredis",
-    "bcrypt",
     "bcryptjs",
     "pg",
     "@prisma/adapter-pg",
