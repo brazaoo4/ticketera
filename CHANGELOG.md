@@ -1,5 +1,13 @@
 # Changelog
 
+## [3.1.4](https://github.com/brazaoo4/ticketera/compare/v3.1.3...v3.1.4) (2026-12-19)
+
+
+### Bug Fixes
+
+* **deps:** upgrade dependencies and resolve security advisories ([6f3f85d](https://github.com/brazaoo4/ticketera/commit/6f3f85d96d1a97f999f0dbea6d6a69d5d3e10c90))
+* **deps:** upgrade dependencies and resolve security advisories ([572cfad](https://github.com/brazaoo4/ticketera/commit/572cfadfb40599c5e0d70aea805ab4490402df7d))
+
 ## [3.1.3](https://github.com/brazaoo4/ticketera/compare/v3.1.2...v3.1.3) (2026-12-04)
 
 
